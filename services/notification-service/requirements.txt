@@ -1,0 +1,15 @@
+# Pinned runtime deps (Dependabot + pip-audit keep these patched)
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+pydantic==2.10.2
+pydantic-settings==2.6.1
+sqlalchemy[asyncio]==2.0.36
+asyncpg==0.30.0
+pyjwt[crypto]==2.10.1
+httpx==0.28.0
+azure-identity==1.19.0
+azure-servicebus==7.13.0
+azure-monitor-opentelemetry==1.6.4
+email-validator==2.2.0
+azure-communication-email==1.0.0
+azure-communication-sms==1.1.0

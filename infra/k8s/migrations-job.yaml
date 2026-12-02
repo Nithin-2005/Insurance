@@ -1,0 +1,24 @@
+# Pre-deploy schema migration. Runs with the *migration* workload identity (DDL rights);
+# application pods only hold the least-privilege app_runtime role.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: db-migrate}
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: db-migrate, app.kubernetes.io/part-of: insureflow, azure.workload.identity/use: "true"}
+    spec:
+      serviceAccountName: db-migrator
+      restartPolicy: Never
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: migrate
+          image: insureflowacr.azurecr.io/db-migrate:IMAGE_TAG   # postgres:16 client + db/ folder
+          command: ["/bin/bash", "/db/migrate.sh"]
+          env:
+            - {name: PGHOST, value: psql-insureflow-prod.postgres.database.azure.com}
+            - {name: PGUSER, value: id-db-migrator-prod}
+            - {name: PGSSLMODE, value: verify-full}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}

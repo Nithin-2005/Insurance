@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: insureflow-dev
+resources: [../../base]
+patches:
+  - target: {kind: ConfigMap, name: insureflow-config}
+    patch: |-
+      - {op: replace, path: /data/ENVIRONMENT, value: dev}
+      - {op: replace, path: /data/LOG_LEVEL, value: DEBUG}
+      - {op: replace, path: /data/SERVICEBUS_NAMESPACE, value: sb-insureflow-dev}
+  - target: {kind: HorizontalPodAutoscaler}
+    patch: |-
+      - {op: replace, path: /spec/minReplicas, value: 1}
+      - {op: replace, path: /spec/maxReplicas, value: 2}
+  - target: {kind: Deployment}
+    patch: |-
+      - {op: replace, path: /spec/replicas, value: 1}
+images:
+  - {name: insureflowacr.azurecr.io/user-service, newTag: dev}

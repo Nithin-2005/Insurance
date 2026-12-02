@@ -1,0 +1,29 @@
+# Internal ingress (private IP). Only Azure API Management (VNet-injected) can reach it;
+# APIM terminates public TLS, validates JWTs, rate-limits, and forwards over mTLS/HTTPS.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: insureflow-api
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: 12m          # 10 MB evidence uploads + overhead
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/limit-rps: "50"
+    nginx.ingress.kubernetes.io/enable-opentelemetry: "true"
+    cert-manager.io/cluster-issuer: internal-ca
+spec:
+  ingressClassName: nginx-internal
+  tls:
+    - hosts: [api-internal.insureflow.ai]
+      secretName: api-internal-tls
+  rules:
+    - host: api-internal.insureflow.ai
+      http:
+        paths:
+          - {path: /users(/|$)(.*),         pathType: ImplementationSpecific, backend: {service: {name: user-service,         port: {number: 8000}}}}
+          - {path: /policies(/|$)(.*),      pathType: ImplementationSpecific, backend: {service: {name: policy-service,       port: {number: 8000}}}}
+          - {path: /claims(/|$)(.*),        pathType: ImplementationSpecific, backend: {service: {name: claims-service,       port: {number: 8000}}}}
+          - {path: /payments(/|$)(.*),      pathType: ImplementationSpecific, backend: {service: {name: payment-service,      port: {number: 8000}}}}
+          - {path: /notifications(/|$)(.*), pathType: ImplementationSpecific, backend: {service: {name: notification-service, port: {number: 8000}}}}
+          - {path: /ai(/|$)(.*),            pathType: ImplementationSpecific, backend: {service: {name: ai-service,           port: {number: 8000}}}}

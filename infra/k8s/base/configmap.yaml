@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: insureflow-config
+data:
+  ENVIRONMENT: prod
+  LOG_LEVEL: INFO
+  JWT_ALGORITHM: RS256
+  JWT_ISSUER: https://auth.insureflow.ai
+  JWT_AUDIENCE: insureflow-api
+  EVENT_BUS: servicebus
+  SERVICEBUS_NAMESPACE: sb-insureflow-prod
+  BLOB_ACCOUNT_URL: https://stinsureflowprod.blob.core.windows.net
+  AZURE_OPENAI_ENDPOINT: https://aoai-insureflow-prod.openai.azure.com/
+  AOAI_CHAT_DEPLOYMENT: gpt-4o
+  AOAI_EMBED_DEPLOYMENT: text-embedding-3-large
+  AZURE_SEARCH_ENDPOINT: https://srch-insureflow-prod.search.windows.net
+  AZURE_SEARCH_INDEX: insureflow-kb
+  CONTEXT_TOKEN_BUDGET: "2500"
+  CORS_ORIGINS: '["https://app.insureflow.ai","https://admin.insureflow.ai"]'
+  USER_SERVICE_URL: http://user-service:8000
+  POLICY_SERVICE_URL: http://policy-service:8000
+  CLAIMS_SERVICE_URL: http://claims-service:8000
+  PAYMENT_SERVICE_URL: http://payment-service:8000
+  NOTIFICATION_SERVICE_URL: http://notification-service:8000
+  AI_SERVICE_URL: http://ai-service:8000

@@ -1,0 +1,24 @@
+{
+  "UserConfig": {
+    "Namespaces": [{
+      "Name": "sbemulatorns",
+      "Queues": [],
+      "Topics": [
+        {"Name": "user-events", "Properties": {"RequiresDuplicateDetection": false},
+         "Subscriptions": [{"Name": "notification-service", "Properties": {"MaxDeliveryCount": 10, "DeadLetteringOnMessageExpiration": true}}]},
+        {"Name": "policy-events", "Properties": {"RequiresDuplicateDetection": false},
+         "Subscriptions": [{"Name": "payment-service", "Properties": {"MaxDeliveryCount": 10}},
+                           {"Name": "notification-service", "Properties": {"MaxDeliveryCount": 10}}]},
+        {"Name": "claim-events", "Properties": {"RequiresDuplicateDetection": false},
+         "Subscriptions": [{"Name": "payment-service", "Properties": {"MaxDeliveryCount": 10}},
+                           {"Name": "policy-service", "Properties": {"MaxDeliveryCount": 10}},
+                           {"Name": "notification-service", "Properties": {"MaxDeliveryCount": 10}}]},
+        {"Name": "payment-events", "Properties": {"RequiresDuplicateDetection": false},
+         "Subscriptions": [{"Name": "policy-service", "Properties": {"MaxDeliveryCount": 10}},
+                           {"Name": "claims-service", "Properties": {"MaxDeliveryCount": 10}},
+                           {"Name": "notification-service", "Properties": {"MaxDeliveryCount": 10}}]}
+      ]
+    }],
+    "Logging": {"Type": "File"}
+  }
+}

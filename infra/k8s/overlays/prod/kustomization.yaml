@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: insureflow
+resources: [../../base]
+# Image tags are set by the CD pipeline:  kustomize edit set image <svc>=<acr>/<svc>:<git-sha>
+patches:
+  - target: {kind: PodDisruptionBudget}
+    patch: |-
+      - {op: replace, path: /spec/minAvailable, value: 2}
+  - target: {kind: Deployment, name: ai-service}
+    patch: |-
+      - {op: replace, path: /spec/template/spec/containers/0/resources/requests/cpu, value: "1"}

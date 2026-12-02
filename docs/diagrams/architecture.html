@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>InsureFlow AI — Azure Architecture</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:13px/1.35 "Segoe UI",system-ui,sans-serif;color:#1b2430;background:#fff}
+.wrap{width:1600px;padding:28px 32px}
+h1{font-size:22px;margin:0 0 4px}.sub{color:#5b6775;margin-bottom:18px}
+.row{display:flex;gap:16px;align-items:stretch}
+.zone{border:2px dashed #9fb3c8;border-radius:14px;padding:14px 14px 12px;position:relative;background:#fbfcfe}
+.zone>.zt{position:absolute;top:-11px;left:14px;background:#fff;padding:0 8px;font-weight:700;color:#3d5a80;font-size:12px;letter-spacing:.03em}
+.box{border-radius:10px;padding:9px 11px;border:1px solid #d5dde8;background:#fff;box-shadow:0 1px 0 rgba(0,0,0,.03)}
+.box b{display:block;font-size:13px}.box span{color:#5b6775;font-size:11.5px}
+.edge{background:#eef4ff;border-color:#b8cdfc}.svc{background:#f0fbf7;border-color:#a9dfc9}.ai{background:#fff6e8;border-color:#f3cf94}
+.data{background:#f5f2ff;border-color:#cfc3f5}.ops{background:#f3f5f8}.sec{background:#ffeff0;border-color:#f3b8bd}
+.grid6{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.col{display:flex;flex-direction:column;gap:10px}
+.arrow{display:flex;align-items:center;justify-content:center;color:#6b7c93;font-size:22px;font-weight:700;min-width:26px}
+.legend{display:flex;gap:16px;margin-top:16px;color:#5b6775;font-size:12px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.flow{margin-top:14px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.flow .box{font-size:12px}
+.tag{display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:999px;background:#e6ecf5;color:#3d5a80;margin:2px 3px 0 0}
+</style></head><body><div class="wrap">
+<h1>InsureFlow AI — Cloud-Native Architecture on Azure</h1>
+<div class="sub">Six independently deployable microservices on AKS · event choreography over Azure Service Bus · RAG + Context Engineering on Azure OpenAI &amp; Azure AI Search · zero-secret workload identity</div>
+
+<div class="row">
+  <div class="col" style="width:190px">
+    <div class="box edge"><b>Customer Portal</b><span>React · TypeScript · MUI · Redux Toolkit</span></div>
+    <div class="box edge"><b>Admin Portal</b><span>RBAC-gated routes, MFA for privileged actions</span></div>
+    <div class="box edge"><b>AI Assistant</b><span>Chat UI with citations + feedback</span></div>
+    <div class="box sec"><b>Microsoft Entra ID</b><span>Staff SSO · OAuth2/OIDC · MFA (TOTP for customers)</span></div>
+  </div>
+  <div class="arrow">→</div>
+  <div class="col" style="width:200px">
+    <div class="box edge"><b>Azure Front Door + WAF</b><span>TLS 1.2+, OWASP CRS, bot &amp; DDoS protection, CDN for SPA</span></div>
+    <div class="box edge"><b>Azure API Management</b><span>validate-jwt · rate-limit-by-key · AI chat quota · /internal blocked · CORS · correlation IDs</span></div>
+  </div>
+  <div class="arrow">→</div>
+  <div class="zone" style="flex:1"><div class="zt">VNET · AKS (Azure CNI Overlay + Cilium) · zones 1-2-3 · namespace insureflow</div>
+    <div class="box ops" style="margin-bottom:10px"><b>Internal NGINX Ingress</b><span>private IP · path routing /users /policies /claims /payments /notifications /ai · default-deny NetworkPolicies</span></div>
+    <div class="grid6">
+      <div class="box svc"><b>1 · User Service</b><span>register · login · JWT (RS256) · RBAC · MFA · KYC · profile</span><br><span class="tag">users_db</span></div>
+      <div class="box svc"><b>2 · Policy Service</b><span>catalogue · quote · buy · renew · cancel · renewal reminders</span><br><span class="tag">policies_db</span></div>
+      <div class="box svc"><b>3 · Claims Service</b><span>file · evidence upload · state machine · AI validation · fraud routing</span><br><span class="tag">claims_db</span></div>
+      <div class="box svc"><b>4 · Payment Service</b><span>premiums · idempotent charges · refunds · payouts · GST invoices</span><br><span class="tag">payments_db</span></div>
+      <div class="box svc"><b>5 · Notification Service</b><span>email + SMS via Azure Communication Services · templates · history</span><br><span class="tag">notifications_db</span></div>
+      <div class="box ai"><b>6 · AI Recommendation Service</b><span>Context Builder · hybrid RAG · recommend · risk · fraud · chat · guardrails</span><br><span class="tag">ai_db</span></div>
+    </div>
+    <div class="row" style="margin-top:10px;gap:10px">
+      <div class="box ops" style="flex:1"><b>HPA + PDB + topology spread</b><span>rolling updates, maxUnavailable 0</span></div>
+      <div class="box ops" style="flex:1"><b>CronJobs</b><span>renewal reminders · KB re-index</span></div>
+      <div class="box sec" style="flex:1"><b>Workload Identity + KV CSI</b><span>no secrets in images, env or Git</span></div>
+    </div>
+  </div>
+  <div class="arrow">→</div>
+  <div class="col" style="width:230px">
+    <div class="box data"><b>Azure Service Bus (Premium)</b><span>topics: user · policy · claim · payment events · per-consumer subscriptions · DLQ · duplicate detection</span></div>
+    <div class="box data"><b>PostgreSQL Flexible Server</b><span>v16 · zone-redundant HA · 6 databases (DB-per-service) · Entra auth · CMK</span></div>
+    <div class="box data"><b>Azure Blob Storage</b><span>claim evidence · KYC · invoices · Defender malware scan · no shared keys</span></div>
+    <div class="box ai"><b>Azure OpenAI</b><span>gpt-4o (structured output) · text-embedding-3-large</span></div>
+    <div class="box ai"><b>Azure AI Search</b><span>hybrid BM25 + HNSW vectors + semantic ranker · 4 knowledge bases</span></div>
+    <div class="box ai"><b>Azure AI Content Safety</b><span>Prompt Shields · harm filters</span></div>
+  </div>
+</div>
+
+<div class="row" style="margin-top:16px;gap:16px">
+  <div class="box sec" style="flex:1"><b>Azure Key Vault (Premium/HSM)</b><span>JWT signing key · field-encryption keys · DB connection secrets · rotation</span></div>
+  <div class="box ops" style="flex:1"><b>Azure Monitor · Log Analytics · Application Insights</b><span>OpenTelemetry traces across services · structured JSON logs with correlation IDs · AI telemetry (groundedness, violations, tokens)</span></div>
+  <div class="box ops" style="flex:1"><b>Azure Container Registry</b><span>signed images (cosign) · SBOM · Trivy-gated · private link</span></div>
+  <div class="box ops" style="flex:1"><b>GitHub Actions (OIDC → Azure)</b><span>build · unit · integration · security · AI harness gate · docker · scan · deploy AKS</span></div>
+</div>
+
+<div class="flow">
+  <div class="box"><b>① Buy policy</b>Portal → APIM → policy-service → outbox → <i>policy.created</i> → payment-service issues GST invoice → notification-service emails</div>
+  <div class="box"><b>② Pay premium</b>payment-service (Idempotency-Key) → PSP → <i>payment.completed</i> → policy-service activates policy</div>
+  <div class="box"><b>③ File claim</b>claims → policy (in-force check) → AI /fraud-score → route: fast-track / adjuster / SIU → <i>claim.approved</i> → payout → <i>claim paid</i></div>
+  <div class="box"><b>④ Ask the assistant</b>ai-service: guard → intent → Context Builder (4 services, parallel) → RAG → GPT-4o → output guardrails → cited answer</div>
+</div>
+<div class="legend"><span><i style="background:#eef4ff"></i>Edge / clients</span><span><i style="background:#f0fbf7"></i>Microservices</span><span><i style="background:#fff6e8"></i>AI</span><span><i style="background:#f5f2ff"></i>Data &amp; messaging</span><span><i style="background:#ffeff0"></i>Identity &amp; security</span><span><i style="background:#f3f5f8"></i>Platform &amp; ops</span></div>
+</div></body></html>

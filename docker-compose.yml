@@ -1,0 +1,77 @@
+# Local full-stack environment:  docker compose up --build
+#   Customer/Admin portal  http://localhost:5173
+#   Service Swagger UIs    http://localhost:800{1..6}/docs
+x-svc: &svc
+  restart: unless-stopped
+  environment: &env
+    ENVIRONMENT: local
+    JWT_SECRET: local-dev-only-secret-change-me-32b!!
+    EVENT_BUS: servicebus
+    SERVICEBUS_CONNECTION: "Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
+    CORS_ORIGINS: '["http://localhost:5173"]'
+    USER_SERVICE_URL: http://user-service:8000
+    POLICY_SERVICE_URL: http://policy-service:8000
+    CLAIMS_SERVICE_URL: http://claims-service:8000
+    PAYMENT_SERVICE_URL: http://payment-service:8000
+    AI_SERVICE_URL: http://ai-service:8000
+  depends_on:
+    postgres: {condition: service_healthy}
+    servicebus-emulator: {condition: service_started}
+
+services:
+  postgres:
+    image: postgres:16
+    environment: {POSTGRES_PASSWORD: postgres}
+    volumes: ["./db/init:/docker-entrypoint-initdb.d:ro", "pgdata:/var/lib/postgresql/data"]
+    ports: ["5432:5432"]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "postgres"], interval: 5s, retries: 10}
+
+  sqledge:   # storage for the Service Bus emulator
+    image: mcr.microsoft.com/azure-sql-edge:latest
+    environment: {ACCEPT_EULA: "Y", MSSQL_SA_PASSWORD: "Local-Dev-Only-1!"}
+
+  servicebus-emulator:
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    volumes: ["./infra/local/servicebus-config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro"]
+    environment: {SQL_SERVER: sqledge, MSSQL_SA_PASSWORD: "Local-Dev-Only-1!", ACCEPT_EULA: "Y"}
+    depends_on: [sqledge]
+    ports: ["5672:5672"]
+
+  user-service:
+    <<: *svc
+    build: {context: ., dockerfile: services/user-service/Dockerfile}
+    environment: {<<: *env, SERVICE_NAME: user-service, DATABASE_URL: "postgresql+asyncpg://postgres:postgres@postgres/users_db"}
+    ports: ["8001:8000"]
+  policy-service:
+    <<: *svc
+    build: {context: ., dockerfile: services/policy-service/Dockerfile}
+    environment: {<<: *env, SERVICE_NAME: policy-service, DATABASE_URL: "postgresql+asyncpg://postgres:postgres@postgres/policies_db"}
+    ports: ["8002:8000"]
+  claims-service:
+    <<: *svc
+    build: {context: ., dockerfile: services/claims-service/Dockerfile}
+    environment: {<<: *env, SERVICE_NAME: claims-service, DATABASE_URL: "postgresql+asyncpg://postgres:postgres@postgres/claims_db"}
+    ports: ["8003:8000"]
+  payment-service:
+    <<: *svc
+    build: {context: ., dockerfile: services/payment-service/Dockerfile}
+    environment: {<<: *env, SERVICE_NAME: payment-service, DATABASE_URL: "postgresql+asyncpg://postgres:postgres@postgres/payments_db"}
+    ports: ["8004:8000"]
+  notification-service:
+    <<: *svc
+    build: {context: ., dockerfile: services/notification-service/Dockerfile}
+    environment: {<<: *env, SERVICE_NAME: notification-service, DATABASE_URL: "postgresql+asyncpg://postgres:postgres@postgres/notifications_db"}
+    ports: ["8005:8000"]
+  ai-service:
+    <<: *svc
+    build: {context: ., dockerfile: services/ai-service/Dockerfile}
+    environment: {<<: *env, SERVICE_NAME: ai-service, DATABASE_URL: "postgresql+asyncpg://postgres:postgres@postgres/ai_db"}
+    ports: ["8006:8000"]
+
+  frontend:
+    build: {context: ./frontend}
+    ports: ["5173:8080"]
+    depends_on: [user-service, policy-service, claims-service, payment-service, ai-service]
+
+volumes:
+  pgdata:

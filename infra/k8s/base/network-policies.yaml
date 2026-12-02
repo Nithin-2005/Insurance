@@ -1,0 +1,42 @@
+# Zero-trust east-west traffic: default deny, then allow only the documented call graph.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-ingress-controller}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/part-of: insureflow}}
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+      ports: [{port: 8000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-internal-calls}
+spec:
+  # ai-service -> user/policy/claims/payment (context builder); claims -> policy, ai; policy -> ai; notification -> user
+  podSelector: {matchExpressions: [{key: app.kubernetes.io/name, operator: In,
+                values: [user-service, policy-service, claims-service, payment-service, ai-service]}]}
+  ingress:
+    - from:
+        - podSelector: {matchExpressions: [{key: app.kubernetes.io/name, operator: In,
+                        values: [ai-service, claims-service, policy-service, notification-service, renewal-reminder]}]}
+      ports: [{port: 8000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-egress}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/part-of: insureflow}}
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]   # DNS
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{podSelector: {matchLabels: {app.kubernetes.io/part-of: insureflow}}}]
+      ports: [{port: 8000}]
+    - to: [{ipBlock: {cidr: 10.20.0.0/16}}]   # private endpoints subnet: PostgreSQL, Service Bus, KV, Blob, AOAI, Search
+      ports: [{port: 443}, {port: 5432}, {port: 5671}]

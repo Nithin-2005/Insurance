@@ -1,0 +1,243 @@
+# InsureFlow AI — CI/CD
+# Stages: Build -> Unit Test -> Integration Test -> Security Scan -> AI Harness -> Docker Build
+#         -> Container Scan -> Deploy to AKS (dev -> prod with approval)
+name: ci-cd
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write          # OIDC federation to Azure: no long-lived cloud secrets in GitHub
+  security-events: write   # upload SARIF to GitHub code scanning
+  checks: write
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+  ACR: acrinsureflowprod.azurecr.io
+  SERVICES: user policy claims payment notification ai
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ------------------------------------------------------------------ 1. Build
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ env.PYTHON_VERSION }}", cache: pip}
+      - name: Install toolchain
+        run: pip install ruff mypy -r services/ai-service/requirements.txt -e libs/common pyotp argon2-cffi email-validator python-multipart aiosqlite pytest pytest-asyncio pyyaml
+      - name: Lint (ruff) + byte-compile
+        run: |
+          ruff check libs services harness --select E,F,B,S --ignore E501,S101,B008
+          python -m compileall -q libs services harness
+      - uses: actions/setup-node@v4
+        with: {node-version: "${{ env.NODE_VERSION }}", cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - name: Frontend build (typecheck + bundle)
+        working-directory: frontend
+        run: npm ci && npm run typecheck && npm run build
+      - uses: actions/upload-artifact@v4
+        with: {name: frontend-dist, path: frontend/dist}
+
+  # ------------------------------------------------------------------ 2. Unit tests (matrix per service)
+  unit-test:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: {service: [user, policy, claims, payment, notification, ai]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ env.PYTHON_VERSION }}", cache: pip}
+      - run: pip install -r services/${{ matrix.service }}-service/requirements.txt -e libs/common aiosqlite pytest pytest-asyncio pytest-cov pyotp pyyaml
+      - name: pytest
+        working-directory: services/${{ matrix.service }}-service
+        run: python -m pytest -q --cov=app --cov-report=xml --junitxml=junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "unit-${{ matrix.service }}", path: "services/${{ matrix.service }}-service/*.xml"}
+
+  # ------------------------------------------------------------------ 3. Integration tests (real PostgreSQL + full journey)
+  integration-test:
+    needs: unit-test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: postgres}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGCONN: "-h localhost -U postgres"
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ env.PYTHON_VERSION }}", cache: pip}
+      - run: pip install -r services/ai-service/requirements.txt -e libs/common aiosqlite pytest pytest-asyncio pyotp argon2-cffi email-validator python-multipart pyyaml
+      - name: Apply DB migrations (V1 schema, V2 hardening, V3 indexes)
+        run: psql $PGCONN -f db/init/00_databases.sql && ./db/migrate.sh
+      - name: Service tests against PostgreSQL
+        run: |
+          psql $PGCONN -c "create database it_test"
+          for s in $SERVICES; do
+            (cd services/$s-service && DATABASE_URL="postgresql+asyncpg://postgres:postgres@localhost/it_test" PYTHONPATH=. python -m pytest -q)
+            psql $PGCONN -d it_test -c "drop schema public cascade; create schema public;"
+          done
+      - name: Cross-service end-to-end journey (event choreography)
+        run: cd tests && python -m pytest -q e2e
+      - name: OpenAPI contract export + breaking-change check
+        run: |
+          python scripts/export_openapi.py
+          git diff --exit-code docs/api || echo "::warning::API contract changed - review for breaking changes"
+
+  # ------------------------------------------------------------------ 4. Security scan (SAST, SCA, secrets, IaC)
+  security-scan:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Secret scanning (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
+      - name: SAST (CodeQL)
+        uses: github/codeql-action/init@v3
+        with: {languages: "python, javascript"}
+      - uses: github/codeql-action/analyze@v3
+      - name: SAST (bandit) + dependency audit (pip-audit)
+        run: |
+          pip install bandit pip-audit
+          bandit -r libs services -x '*/tests/*' -ll -f sarif -o bandit.sarif || true
+          for s in $SERVICES; do pip-audit -r services/$s-service/requirements.txt --strict; done
+      - uses: github/codeql-action/upload-sarif@v3
+        with: {sarif_file: bandit.sarif, category: bandit}
+      - name: npm audit
+        working-directory: frontend
+        run: npm ci && npm audit --audit-level=high
+      - name: "IaC scan (Checkov - Bicep, K8s, Dockerfiles)"
+        uses: bridgecrewio/checkov-action@v12
+        with: {directory: ., framework: "bicep,kubernetes,dockerfile", soft_fail: false, output_format: sarif}
+      - name: Kubernetes manifests (kustomize render + kubeconform)
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          for o in dev prod; do kubectl kustomize infra/k8s/overlays/$o | ./kubeconform -strict -ignore-missing-schemas -summary; done
+
+  # ------------------------------------------------------------------ 5. AI Evaluation Harness (quality gate)
+  ai-harness:
+    needs: unit-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ env.PYTHON_VERSION }}", cache: pip}
+      - run: pip install -r services/ai-service/requirements.txt -e libs/common pyyaml pytest pytest-asyncio aiosqlite
+      - name: Run harness (synthetic personas, fraud set, RAG/chat suite, fault injection)
+        env: {PYTHONPATH: "harness:services/ai-service"}
+        run: python -m insureflow_harness --out reports --n 20 --label ${{ github.sha }}
+      - name: Publish harness report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: ai-harness-report, path: reports/}
+      - name: Harness results in Checks tab
+        if: always()
+        uses: mikepenz/action-junit-report@v4
+        with: {report_paths: reports/junit.xml, check_name: "AI quality gates"}
+
+  # ------------------------------------------------------------------ 6+7. Docker build + container scan + push (main only)
+  docker:
+    needs: [integration-test, security-scan, ai-harness]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: {service: [user, policy, claims, payment, notification, ai]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - run: az acr login --name ${ACR%%.*}
+      - name: Build (multi-stage, SBOM + provenance)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/${{ matrix.service }}-service/Dockerfile
+          tags: ${{ env.ACR }}/${{ matrix.service }}-service:${{ github.sha }}
+          load: true
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+      - name: Container scan (Trivy) - fail on HIGH/CRITICAL
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.ACR }}/${{ matrix.service }}-service:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: sarif
+          output: trivy-${{ matrix.service }}.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with: {sarif_file: "trivy-${{ matrix.service }}.sarif", category: "trivy-${{ matrix.service }}"}
+      - name: Push + sign (cosign keyless)
+        run: |
+          docker push $ACR/${{ matrix.service }}-service:${{ github.sha }}
+          cosign sign --yes $ACR/${{ matrix.service }}-service:${{ github.sha }}
+
+  # ------------------------------------------------------------------ 8. Deploy to AKS
+  deploy-dev:
+    needs: docker
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with: {client-id: "${{ vars.AZURE_CLIENT_ID }}", tenant-id: "${{ vars.AZURE_TENANT_ID }}", subscription-id: "${{ vars.AZURE_SUBSCRIPTION_ID }}"}
+      - uses: azure/aks-set-context@v4
+        with: {resource-group: rg-insureflow-dev, cluster-name: aks-insureflow-dev, use-kubelogin: "true"}
+      - name: DB migrations (Job, migration identity)
+        run: kubectl -n insureflow-dev apply -f infra/k8s/migrations-job.yaml && kubectl -n insureflow-dev wait --for=condition=complete job/db-migrate --timeout=300s
+      - name: Deploy
+        run: |
+          cd infra/k8s/overlays/dev
+          for s in $SERVICES; do kustomize edit set image $ACR/$s-service=$ACR/$s-service:${{ github.sha }}; done
+          kubectl apply -k .
+          for s in $SERVICES; do kubectl -n insureflow-dev rollout status deploy/$s-service --timeout=300s; done
+      - name: Smoke test
+        run: ./scripts/smoke_test.sh https://api-dev.insureflow.ai
+
+  deploy-prod:
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+    environment: production          # required reviewers + change window enforced by GitHub environment rules
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with: {client-id: "${{ vars.AZURE_CLIENT_ID }}", tenant-id: "${{ vars.AZURE_TENANT_ID }}", subscription-id: "${{ vars.AZURE_SUBSCRIPTION_ID }}"}
+      - uses: azure/aks-set-context@v4
+        with: {resource-group: rg-insureflow-prod, cluster-name: aks-insureflow-prod, use-kubelogin: "true"}
+      - name: Live-model harness (Azure OpenAI) before promotion
+        env: {PYTHONPATH: "harness:services/ai-service", AZURE_OPENAI_ENDPOINT: "${{ vars.AOAI_ENDPOINT }}"}
+        run: pip install -r services/ai-service/requirements.txt -e libs/common pyyaml && python -m insureflow_harness --llm azure --n 5 --out reports-live
+      - name: Progressive rollout
+        run: |
+          cd infra/k8s/overlays/prod
+          for s in $SERVICES; do kustomize edit set image $ACR/$s-service=$ACR/$s-service:${{ github.sha }}; done
+          kubectl apply -k .
+          for s in $SERVICES; do kubectl -n insureflow rollout status deploy/$s-service --timeout=600s || { kubectl -n insureflow rollout undo deploy/$s-service; exit 1; }; done
+      - name: Post-deploy smoke + SLO check
+        run: ./scripts/smoke_test.sh https://api.insureflow.ai

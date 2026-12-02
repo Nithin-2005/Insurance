@@ -1,0 +1,99 @@
+# claims-service: Deployment + Service + HPA + PDB
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claims-service
+  labels: {app.kubernetes.io/name: claims-service, app.kubernetes.io/part-of: insureflow}
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app.kubernetes.io/name: claims-service}}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: claims-service
+        app.kubernetes.io/part-of: insureflow
+        azure.workload.identity/use: "true"          # Entra Workload Identity -> no secrets for Azure APIs
+    spec:
+      serviceAccountName: claims-service
+      automountServiceAccountToken: true
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+            labelSelector: {matchLabels: {app.kubernetes.io/name: claims-service}}}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: claims-service
+          image: insureflowacr.azurecr.io/claims-service:IMAGE_TAG
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8000, name: http}]
+          envFrom:
+            - configMapRef: {name: insureflow-config}
+          env:
+            - {name: SERVICE_NAME, value: claims-service}
+            - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: insureflow-secrets, key: claims-db-url}}}
+            - {name: JWT_PUBLIC_KEY, valueFrom: {secretKeyRef: {name: insureflow-secrets, key: jwt-public-key}}}
+            - {name: FIELD_ENCRYPTION_KEYS, valueFrom: {secretKeyRef: {name: insureflow-secrets, key: field-encryption-keys}}}
+            - {name: APPLICATIONINSIGHTS_CONNECTION_STRING, valueFrom: {secretKeyRef: {name: insureflow-secrets, key: appinsights-connection-string}}}
+          resources:
+            requests: {cpu: 300m, memory: 512Mi}
+            limits: {memory: 512Mi}                     # no CPU limit: avoid throttling, rely on requests + HPA
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          startupProbe:   {httpGet: {path: /health/live, port: http}, periodSeconds: 3, failureThreshold: 20}
+          livenessProbe:  {httpGet: {path: /health/live, port: http}, periodSeconds: 15, timeoutSeconds: 2}
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 5, timeoutSeconds: 2}
+          lifecycle:
+            preStop: {exec: {command: ["sleep", "5"]}}       # let endpoints de-register before SIGTERM
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: secrets-store, mountPath: /mnt/secrets, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - name: secrets-store
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes: {secretProviderClass: insureflow-kv}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: claims-service
+  annotations:
+    azure.workload.identity/client-id: "CLAIMS_SERVICE_CLIENT_ID"   # replaced by overlay
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: claims-service
+  labels: {app.kubernetes.io/name: claims-service}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: claims-service}
+  ports: [{name: http, port: 8000, targetPort: http}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: claims-service
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: claims-service}
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - {type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 65}}}
+    - {type: Resource, resource: {name: memory, target: {type: Utilization, averageUtilization: 80}}}
+  behavior:
+    scaleDown: {stabilizationWindowSeconds: 300}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: claims-service
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: claims-service}}

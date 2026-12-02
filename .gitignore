@@ -1,0 +1,28 @@
+# Dependencies / environments (recreate with npm ci / pip install)
+node_modules/
+.venv/
+venv/
+
+# Build output
+frontend/dist/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local runtime data (SQLite DBs created by scripts/run_local.py)
+.local-data/
+*.db
+
+# Local env / secrets
+.env
+.env.*
+*.local
+.claude/settings.local.json
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
